@@ -1362,10 +1362,10 @@ void Scheduler::run_loop() {
                 {
                     vm_state expected = EXECUTE;
                     instance->state.compare_exchange_strong(
-                        expected, WAIT_IO, std::memory_order_acq_rel,
-                        std::memory_order_acquire);
+                        expected, WAIT_IO, std::memory_order_seq_cst,
+                        std::memory_order_seq_cst);
                     if (instance->wake_pending.exchange(
-                            false, std::memory_order_acq_rel)) {
+                            false, std::memory_order_seq_cst)) {
                         vm_state cur =
                             instance->state.load(std::memory_order_acquire);
                         if (cur == WAIT_IO || cur == BLOCKED) {
@@ -1764,11 +1764,11 @@ void Scheduler::run_loop() {
                 {
                     vm_state expected = EXECUTE;
                     instance->state.compare_exchange_strong(
-                        expected, WAIT_IO, std::memory_order_acq_rel,
-                        std::memory_order_acquire);
+                        expected, WAIT_IO, std::memory_order_seq_cst,
+                        std::memory_order_seq_cst);
                     // Limpiar y leer wake_pending.
                     if (instance->wake_pending.exchange(
-                            false, std::memory_order_acq_rel)) {
+                            false, std::memory_order_seq_cst)) {
                         // Solo revertir si seguimos en WAIT_IO/BLOCKED:
                         // si ya esta READY (make_ready remoto exitoso),
                         // no hay nada que tocar (ya esta encolado).
@@ -1838,13 +1838,14 @@ void Scheduler::run_loop() {
                     instance = nullptr;
                     break;
                 }
-                if (instance->state == WAIT_IO || instance->state == BLOCKED) {
+                if (instance->state.load(std::memory_order_seq_cst) == WAIT_IO ||
+                    instance->state.load(std::memory_order_seq_cst) == BLOCKED) {
                     // (slow path): mismo double-check que
                     // en fast path.  Si un make_ready remoto seteo
                     // wake_pending entre EXECUTE y aqui, abortar la
                     // dormida y reencolar.
                     if (instance->wake_pending.exchange(
-                            false, std::memory_order_acq_rel)) {
+                            false, std::memory_order_seq_cst)) {
                         instance->state.store(READY, std::memory_order_release);
                         std::lock_guard<std::mutex> lock(queue_mutex);
                         ready_queue.push_back(instance);
@@ -1991,13 +1992,13 @@ void Scheduler::make_ready(GlobalPID pid) {
     // poner wake_pending=true ANTES de leer state.  Esto
     // garantiza que si el scheduler propietario observa wake_pending
     // tras CAS EXECUTE->WAIT_IO, ve la senal y aborta la transicion.
-    p->wake_pending.store(true, std::memory_order_release);
+    p->wake_pending.store(true, std::memory_order_seq_cst);
 
     // CAS-loop: solo transicionar a READY desde un estado durmiente
     // (NEW, HALT, DEAD, WAIT_IO, BLOCKED).  Si esta activo
     // (READY/RUNNING/DECODE/EXECUTE), no tocar el state: el wake_pending
     // ya quedo marcado para el scheduler propietario.
-    vm_state prev = p->state.load(std::memory_order_acquire);
+    vm_state prev = p->state.load(std::memory_order_seq_cst);
     while (prev == NEW || prev == HALT || prev == DEAD || prev == WAIT_IO ||
            prev == BLOCKED) {
         if (p->state.compare_exchange_weak(prev, READY,
